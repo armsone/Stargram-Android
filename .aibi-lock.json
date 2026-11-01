@@ -47,7 +47,7 @@
       }
     },
     "imanager-android": {
-      "version": "0.5.4",
+      "version": "0.5.6",
       "files": {
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAINativeFileBridge.kt": {
           "sha256": "727b03c6a6a6e3f4a932db739d8120f44c75dc872d03c38991a384ad8eb27c87",
@@ -62,7 +62,7 @@
           "source": "profiles/imanager/distribution/android/ExternalAIModels.kt"
         },
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAIScripts.kt": {
-          "sha256": "9e36a000fd816c4591e212a7869c40e78680fae74565f2283181a242271d4bb1",
+          "sha256": "2b55e8765f35d00070e928444a4e89a2e89bcbe980ca963ea13da291e9efda08",
           "source": "profiles/imanager/distribution/android/ExternalAIScripts.kt"
         },
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAISecurityPolicy.kt": {
@@ -86,20 +86,20 @@
           "source": "profiles/imanager/distribution/android/ExternalAITimerFormatter.kt"
         },
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAIAuthStatus.kt": {
-          "sha256": "d5a0a81123144a18d9dd6edadeb18211c04205a8576ca1f8e1c9ddac227434d1",
+          "sha256": "b94c1e6be3608008c2af83418533dc21fb6a5d04afce80c9b7cee8ae49188fea",
           "source": "profiles/imanager/distribution/android/ExternalAIAuthStatus.kt"
         },
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAIDiagnosticsStore.kt": {
-          "sha256": "9156e210cbee0e85f2fd0e9c68e120992da85ab38bda40d880b0585f509c7791",
+          "sha256": "09d4b9de3e82a9090dd4c64f26fd5536dd3e364c7b0d57b173ea7d2fec60e691",
           "source": "profiles/imanager/distribution/android/ExternalAIDiagnosticsStore.kt"
         },
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAISurface.kt": {
-          "sha256": "f9d4203b227ea4e3396f22f42ed5732f6b5ed2917e67dfd7ef1309c6d67e2ae8",
+          "sha256": "3212ab89fd78479ca830b3bd7b1697a761b508cf71009c815b05bd9bfb2e87fc",
           "source": "profiles/imanager/distribution/android/ExternalAISurface.kt"
         }
       }
     }
   },
   "consumer": "imanager",
-  "aibiVersion": "0.5.4"
+  "aibiVersion": "0.5.6"
 }

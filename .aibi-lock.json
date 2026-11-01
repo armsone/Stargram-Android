@@ -47,7 +47,7 @@
       }
     },
     "imanager-android": {
-      "version": "0.5.6",
+      "version": "0.5.7",
       "files": {
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAINativeFileBridge.kt": {
           "sha256": "727b03c6a6a6e3f4a932db739d8120f44c75dc872d03c38991a384ad8eb27c87",
@@ -89,17 +89,21 @@
           "sha256": "b94c1e6be3608008c2af83418533dc21fb6a5d04afce80c9b7cee8ae49188fea",
           "source": "profiles/imanager/distribution/android/ExternalAIAuthStatus.kt"
         },
+        "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAILoginRecovery.kt": {
+          "sha256": "8e6123a69f2b425339056910f04ab92de2ded8d4062b8728eeb032369ebf1c5e",
+          "source": "profiles/imanager/distribution/android/ExternalAILoginRecovery.kt"
+        },
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAIDiagnosticsStore.kt": {
-          "sha256": "09d4b9de3e82a9090dd4c64f26fd5536dd3e364c7b0d57b173ea7d2fec60e691",
+          "sha256": "2bd43362c25dd2e49a35bda5b61ad5530250bcb25ef487f6d9a883298805570a",
           "source": "profiles/imanager/distribution/android/ExternalAIDiagnosticsStore.kt"
         },
         "app/src/main/java/com/armsone/imanagerai/ui/externalai/ExternalAISurface.kt": {
-          "sha256": "3212ab89fd78479ca830b3bd7b1697a761b508cf71009c815b05bd9bfb2e87fc",
+          "sha256": "5c803736212ec39591739cbf9d7ab886cc299f90e0f918c17a2fb67a556f386e",
           "source": "profiles/imanager/distribution/android/ExternalAISurface.kt"
         }
       }
     }
   },
   "consumer": "imanager",
-  "aibiVersion": "0.5.6"
+  "aibiVersion": "0.5.7"
 }

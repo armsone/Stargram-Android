@@ -546,6 +546,10 @@ fun ComposerScreen(
                         modifier = Modifier.testTag("composer.idea")
                     )
 
+                    if (state.idea.isNotBlank() && state.mediaItems.isEmpty() && state.generatedPost == null) {
+                        Text("텍스트만 보내면 글과 이미지를 함께 만들어요.", fontSize = 13.sp, color = BrandTheme.labelSecondary(appearance))
+                    }
+
                     // 실시간 검증 리포트
                     if (state.idea.trim().isNotEmpty()) {
                         val validation = viewModel.activeValidationReport()

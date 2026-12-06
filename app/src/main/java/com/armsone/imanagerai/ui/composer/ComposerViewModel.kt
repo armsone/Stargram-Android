@@ -471,7 +471,11 @@ class ComposerViewModel : ViewModel() {
                     simulatedDelayMillis = FixtureHooks.captionDelayMillis ?: 550L
                 )
                 val post = generator.generate(signature.idea, signature.mood, signature.length, profile)
+                val illustration = if (_state.value.mediaItems.isEmpty() && signature.idea.isNotBlank()) {
+                    ComposerMedia(StoryIllustration.captionCard(signature.idea), MediaKind.IMAGE, "png", post.id)
+                } else null
                 val candidate = CaptionCandidate(
+                    illustration = illustration,
                     source = CaptionSource.DETERMINISTIC,
                     post = post,
                     signature = signature
@@ -484,6 +488,7 @@ class ComposerViewModel : ViewModel() {
                 update {
                     it.copy(
                         idea = post.composedText,
+                        mediaItems = listOfNotNull(illustration).ifEmpty { it.mediaItems },
                         captionCandidates = it.captionCandidates + (candidate.source to candidate),
                         generatedPost = post,
                         generatedSignature = signature,
@@ -671,7 +676,8 @@ class ComposerViewModel : ViewModel() {
             hasPhoto && trimmedIdea.isEmpty() ->
                 profile.photoOnlyPrompt(profile.mood, profile.preferredLength, imageCount)
             else ->
-                profile.generationPrompt(trimmedIdea, profile.mood, profile.preferredLength)
+                profile.generationPrompt(trimmedIdea, profile.mood, profile.preferredLength) +
+                    (if (_state.value.mediaItems.isEmpty()) "\n\n" + StoryIllustration.instruction else "")
         }
     }
 
@@ -699,7 +705,9 @@ class ComposerViewModel : ViewModel() {
     }
 
     fun importAIResult(text: String, provider: DirectAIProvider, context: Context? = null) {
-        val cleanedText = ExternalAIAnswerCleaner.clean(text, provider)
+        val textOnly = _state.value.mediaItems.isEmpty() && trimmedIdea.isNotEmpty()
+        val response = ExternalAIAnswerCleaner.clean(text, provider)
+        val cleanedText = if (textOnly) response.substringBefore(StoryIllustration.marker).trim() else response
         if (cleanedText.isEmpty()) {
             update {
                 it.copy(
@@ -743,7 +751,10 @@ class ComposerViewModel : ViewModel() {
             targetCharacterCount = null,
             destinationCharacterLimit = null
         )
+        val drawing = if (textOnly) StoryIllustration.render(response.substringAfter(StoryIllustration.marker, "")) else null
+        val illustration = if (textOnly) ComposerMedia(drawing ?: StoryIllustration.captionCard(signature.idea), MediaKind.IMAGE, "png", post.id) else null
         val candidate = CaptionCandidate(
+            illustration = illustration,
             source = provider.captionSource,
             post = post,
             signature = signature
@@ -751,6 +762,7 @@ class ComposerViewModel : ViewModel() {
         update {
             it.copy(
                 idea = cleanedText,
+                mediaItems = listOfNotNull(illustration).ifEmpty { it.mediaItems },
                 captionCandidates = it.captionCandidates + (candidate.source to candidate),
                 generatedPost = post,
                 generatedSignature = signature,
@@ -763,7 +775,7 @@ class ComposerViewModel : ViewModel() {
                 isFallbackBrowserVisible = false,
                 pendingExternalProvider = null,
                 errorMessage = null,
-                statusMessage = if (validationReport(candidate).passesAllRules) {
+                statusMessage = if (drawing != null) "글과 일러스트를 만들었어요" else if (illustration != null) "글과 글귀 카드를 만들었어요" else if (validationReport(candidate).passesAllRules) {
                     "${provider.title} 결과 가져옴"
                 } else {
                     "가져옴 · 기준 확인 필요"
@@ -779,7 +791,7 @@ class ComposerViewModel : ViewModel() {
                 idea = candidate.post.composedText,
                 mediaItems = state.mediaItems.filter { media ->
                     media.generatedFromPostId == null || media.generatedFromPostId == candidate.post.id
-                },
+                }.ifEmpty { listOfNotNull(candidate.illustration) },
                 generatedPost = candidate.post,
                 generatedSignature = candidate.signature,
                 activeCaptionSource = candidate.source

@@ -54,7 +54,8 @@ data class CaptionCandidate(
     val source: CaptionSource,
     val post: GeneratedPost,
     val signature: DraftSignature,
-    val requestId: String = UUID.randomUUID().toString()
+    val requestId: String = UUID.randomUUID().toString(),
+    val illustration: ComposerMedia? = null
 )
 
 enum class MediaKind {

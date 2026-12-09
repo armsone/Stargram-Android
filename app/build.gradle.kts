@@ -11,9 +11,9 @@ android {
         applicationId = "com.armsone.starmanager"
         minSdk = 26
         targetSdk = 37
-        versionCode = 439229
-        versionName = "2.7.0"
-        buildConfigField("String", "BUILD_NUMBER", "\"202612061426\"")
+        versionCode = 439235
+        versionName = "2.8.2"
+        buildConfigField("String", "BUILD_NUMBER", "\"202612071532\"")
     }
 
     buildTypes {

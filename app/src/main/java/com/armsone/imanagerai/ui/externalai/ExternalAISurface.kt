@@ -118,6 +118,8 @@ fun ExternalAISurface(
     onClose: () -> Unit,
     onLoginSuccess: () -> Unit = {},
     onImport: (String) -> Unit = {},
+    onImportWithImage: ((String, ByteArray?) -> Unit)? = null,
+    expectImage: Boolean = false,
     onSubmitted: () -> Unit = {},
     onError: (String?) -> Unit = {},
     autoImportOnComplete: Boolean = true,
@@ -499,7 +501,7 @@ fun ExternalAISurface(
                 return@LaunchedEffect
             }
 
-            val script = ExternalAIScripts.extractAnswerScript(provider)
+            val script = ExternalAIScripts.extractAnswerScript(provider, includeImage = expectImage)
             val answerRes = suspendCancellableCoroutine<String?> { cont ->
                 wv.evaluateJavascript(script) { if (cont.isActive) cont.resume(it) }
             }
@@ -511,14 +513,33 @@ fun ExternalAISurface(
                 latestAnswer = poll.text
             }
 
-            val nextStability = ExternalAIStabilityReducer.step(stabilityState, poll)
+            val nextStability = ExternalAIStabilityReducer.step(stabilityState, poll, requireImage = expectImage)
             stabilityState = nextStability
 
             if (nextStability.isStable && nextStability.stableAnswer != null) {
                 val stableText = nextStability.stableAnswer
                 extractedAnswer = stableText
                 if (autoImportOnComplete && !hasImportedAnswer) {
-                    importAnswer(stableText)
+                    val imageBytes = if (expectImage) {
+                        wv.captureExternalAIImage(provider, expectedImageUrl = poll.imageUrl)
+                    } else null
+                    if (expectImage && imageBytes == null && stableText.isBlank()) {
+                        val msg = "웹툰 이미지를 가져오지 못했어요. 다시 시도해 주세요."
+                        record("generation_failed")
+                        taskCancelled = true
+                        detectedErrorMessage = msg
+                        isGenerating = false
+                        onError(msg)
+                        return@LaunchedEffect
+                    }
+                    if (onImportWithImage != null) {
+                        hasImportedAnswer = true
+                        record("result_applied", mapOf("response_length" to stableText.length))
+                        record("run_completed")
+                        onImportWithImage(stableText, imageBytes)
+                    } else {
+                        importAnswer(stableText)
+                    }
                     return@LaunchedEffect
                 }
             }
@@ -526,14 +547,26 @@ fun ExternalAISurface(
     }
 
     // 남은 시간 역카운터
-    LaunchedEffect(hasSubmittedPrompt, hasImportedAnswer, taskCancelled) {
+    LaunchedEffect(hasSubmittedPrompt, hasImportedAnswer, taskCancelled, expectImage) {
         if (hasSubmittedPrompt && !hasImportedAnswer && !taskCancelled) {
+            val timeoutSeconds = if (expectImage) 180L else ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS
             elapsedSeconds = 0L
             while (isActive && !hasImportedAnswer && !taskCancelled) {
                 delay(1000L)
                 elapsedSeconds += 1L
-                if (elapsedSeconds >= ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS) {
-                    val message = "1분 59초 동안 답변이 없어서 중단했어요. 다시 시도해 주세요."
+                if (elapsedSeconds >= timeoutSeconds) {
+                    if (expectImage && latestAnswer.isNotBlank() && onImportWithImage != null && !hasImportedAnswer) {
+                        hasImportedAnswer = true
+                        record("result_applied", mapOf("response_length" to latestAnswer.length))
+                        record("run_completed")
+                        onImportWithImage(latestAnswer, null)
+                        break
+                    }
+                    val message = if (expectImage) {
+                        "3분 동안 웹툰 답변이 없어서 중단했어요. 다시 시도해 주세요."
+                    } else {
+                        "1분 59초 동안 답변이 없어서 중단했어요. 다시 시도해 주세요."
+                    }
                     record("generation_failed")
                     taskCancelled = true
                     webViewRef?.evaluateJavascript(ExternalAIScripts.cancelTaskScript(), null)
@@ -616,7 +649,8 @@ fun ExternalAISurface(
                             submitFailed = submitFailed,
                             isAutoFilling = isAutoFilling,
                             fillFailed = fillFailed,
-                            elapsedSeconds = elapsedSeconds
+                            elapsedSeconds = elapsedSeconds,
+                            timeoutSeconds = if (expectImage) 180L else ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS
                         ),
                         fontSize = 12.sp,
                         color = if (detectedErrorMessage != null) BrandTheme.red else BrandTheme.labelSecondary(appearance),
@@ -676,17 +710,18 @@ fun ExternalAISurface(
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val generationTimeoutSeconds = if (expectImage) 180L else ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS
                     Row(Modifier.fillMaxWidth()) {
                         Text("답변을 기다리는 중", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
                         Text(
-                            ExternalAITimerFormatter.formatWaitingStatus(elapsedSeconds),
+                            ExternalAITimerFormatter.formatWaitingStatus(elapsedSeconds, generationTimeoutSeconds),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     LinearProgressIndicator(
-                        progress = { ExternalAITimerFormatter.progress(elapsedSeconds) },
+                        progress = { ExternalAITimerFormatter.progress(elapsedSeconds, generationTimeoutSeconds) },
                         modifier = Modifier.fillMaxWidth(),
                         color = BrandTheme.accent
                     )
@@ -1526,13 +1561,14 @@ private fun statusSubtitleText(
     submitFailed: Boolean,
     isAutoFilling: Boolean,
     fillFailed: Boolean,
-    elapsedSeconds: Long
+    elapsedSeconds: Long,
+    timeoutSeconds: Long = ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS
 ): String {
     if (mode.isLogin) return if (provider == DirectAIProvider.OPEN_AI) "공식 웹사이트" else "공식 로그인 페이지"
     if (detectedErrorMessage != null) return detectedErrorMessage
     if (hasImportedAnswer) return "답변을 가져왔어요"
     if (isGenerating || hasSubmittedPrompt) {
-        return ExternalAITimerFormatter.formatWaitingStatus(elapsedSeconds)
+        return ExternalAITimerFormatter.formatWaitingStatus(elapsedSeconds, timeoutSeconds)
     }
     if (latestAnswer.isNotBlank()) return "답변이 끝나가는 중이에요…"
     if (!isPageReady) return "페이지를 불러오는 중…"
@@ -1565,4 +1601,89 @@ private fun ActionButton(
         Icon(icon, contentDescription = null, tint = BrandTheme.accent, modifier = Modifier.size(14.dp))
         Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = BrandTheme.accent)
     }
+}
+
+internal suspend fun WebView.captureExternalAIImage(
+    provider: DirectAIProvider,
+    expectedImageUrl: String? = null
+): ByteArray? {
+    val raw = evaluateForAIBI(ExternalAIScripts.extractStableImageScript(provider, expectedImageUrl))
+    val target = ExternalAIScripts.parseStableImageCaptureResult(raw)
+    if (!target.found) return null
+
+    decodeExternalAIImage(target.dataUrl)?.let { return it }
+
+    if (target.left < 0f || target.top < 0f || target.width <= 0f || target.height <= 0f ||
+        target.left + target.width > 1f || target.top + target.height > 1f
+    ) {
+        return null
+    }
+    delay(150L)
+
+    val cropped = withContext(Dispatchers.Main) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return@withContext null
+        val full = runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull()
+            ?: return@withContext null
+        var crop: Bitmap? = null
+        try {
+            val canvas = android.graphics.Canvas(full)
+            draw(canvas)
+            val left = (target.left * w).toInt()
+            val top = (target.top * h).toInt()
+            val cropW = (target.width * w).toInt()
+            val cropH = (target.height * h).toInt()
+            if (left < 0 || top < 0 || cropW <= 1 || cropH <= 1 || left + cropW > w || top + cropH > h) {
+                return@withContext null
+            }
+            crop = Bitmap.createBitmap(full, left, top, cropW, cropH)
+            crop
+        } finally {
+            if (crop !== full) {
+                full.recycle()
+            }
+        }
+    } ?: return null
+
+    return withContext(Dispatchers.IO) {
+        try {
+            val maxDim = 1080
+            val finalBitmap = if (maxOf(cropped.width, cropped.height) > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(cropped.width, cropped.height)
+                val sw = (cropped.width * scale).toInt().coerceAtLeast(1)
+                val sh = (cropped.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(cropped, sw, sh, true).also {
+                    if (it !== cropped) cropped.recycle()
+                }
+            } else {
+                cropped
+            }
+            try {
+                java.io.ByteArrayOutputStream().use { out ->
+                    if (finalBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        out.toByteArray().takeIf { it.isNotEmpty() && it.size <= 10 * 1024 * 1024 }
+                    } else null
+                }
+            } finally {
+                finalBitmap.recycle()
+            }
+        } catch (_: Throwable) {
+            cropped.recycle()
+            null
+        }
+    }
+}
+
+internal suspend fun decodeExternalAIImage(dataUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
+    if (!dataUrl.isNullOrBlank() && dataUrl.startsWith("data:image/")) {
+        val commaIdx = dataUrl.indexOf(',')
+        if (commaIdx > 0 && commaIdx + 1 < dataUrl.length) {
+            val bytes = runCatching {
+                android.util.Base64.decode(dataUrl.substring(commaIdx + 1), android.util.Base64.DEFAULT)
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty() && bytes.size <= 10 * 1024 * 1024) return@withContext bytes
+        }
+    }
+    null
 }

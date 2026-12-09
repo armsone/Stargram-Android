@@ -164,14 +164,19 @@ data class ExternalAIReadinessResult(
 data class ExternalAIPollResult(
     val newAnswer: Boolean,
     val generating: Boolean,
-    val text: String
+    val text: String,
+    val imageDataUrl: String? = null,
+    val imageUrl: String? = null
 )
 
 data class ExternalAIStabilityState(
     val consecutiveMatches: Int = 0,
     val lastCleanedText: String = "",
+    val lastImageKey: String = "",
     val isStable: Boolean = false,
-    val stableAnswer: String? = null
+    val stableAnswer: String? = null,
+    val stableImageDataUrl: String? = null,
+    val stableImageUrl: String? = null
 ) {
     fun reset(): ExternalAIStabilityState = ExternalAIStabilityState()
 
@@ -183,7 +188,8 @@ data class ExternalAIStabilityState(
 object ExternalAIStabilityReducer {
     fun step(
         currentState: ExternalAIStabilityState,
-        pollResult: ExternalAIPollResult
+        pollResult: ExternalAIPollResult,
+        requireImage: Boolean = false
     ): ExternalAIStabilityState {
         // 새 응답이 아니거나 생성/스트리밍 진행 중인 경우 안정성 카운터 초기화
         if (!pollResult.newAnswer || pollResult.generating) {
@@ -191,36 +197,51 @@ object ExternalAIStabilityReducer {
             return currentState.copy(
                 consecutiveMatches = 0,
                 lastCleanedText = cleaned,
+                lastImageKey = "",
                 isStable = false,
-                stableAnswer = null
+                stableAnswer = null,
+                stableImageDataUrl = null,
+                stableImageUrl = null
             )
         }
 
         val cleaned = ExternalAIAnswerCleaner.clean(pollResult.text)
-        if (cleaned.isBlank()) {
+        val hasImage = !pollResult.imageDataUrl.isNullOrBlank() || !pollResult.imageUrl.isNullOrBlank()
+        val missingRequiredContent = if (requireImage) !hasImage else cleaned.isBlank()
+        if (missingRequiredContent) {
             return currentState.copy(
                 consecutiveMatches = 0,
-                lastCleanedText = "",
+                lastCleanedText = cleaned,
+                lastImageKey = "",
                 isStable = false,
-                stableAnswer = null
+                stableAnswer = null,
+                stableImageDataUrl = null,
+                stableImageUrl = null
             )
         }
 
-        return if (cleaned == currentState.lastCleanedText) {
+        val imageKey = pollResult.imageDataUrl?.take(64) ?: pollResult.imageUrl.orEmpty()
+        return if (cleaned == currentState.lastCleanedText && imageKey == currentState.lastImageKey) {
             val newCount = currentState.consecutiveMatches + 1
             val stable = newCount >= ExternalAIStabilityState.REQUIRED_STABLE_POLLS
             currentState.copy(
                 consecutiveMatches = newCount,
                 lastCleanedText = cleaned,
+                lastImageKey = imageKey,
                 isStable = stable,
-                stableAnswer = if (stable) cleaned else null
+                stableAnswer = if (stable) cleaned else null,
+                stableImageDataUrl = if (stable) pollResult.imageDataUrl else null,
+                stableImageUrl = if (stable) pollResult.imageUrl else null
             )
         } else {
             currentState.copy(
                 consecutiveMatches = 1,
                 lastCleanedText = cleaned,
+                lastImageKey = imageKey,
                 isStable = false,
-                stableAnswer = null
+                stableAnswer = null,
+                stableImageDataUrl = null,
+                stableImageUrl = null
             )
         }
     }

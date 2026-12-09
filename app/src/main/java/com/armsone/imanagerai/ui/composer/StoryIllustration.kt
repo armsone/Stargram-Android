@@ -1,10 +1,13 @@
 package com.armsone.imanagerai.ui.composer
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Path
+import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
 
 /** Only bounded numeric geometry and opaque RGB colors are rendered. */
@@ -75,6 +78,123 @@ internal object StoryIllustration {
             offset += count
             baseline += 82f
         }
+    }
+
+    val webtoonInstruction = """
+        따뜻한 손그림 한국 일상 웹툰 그림체로, 아래 [내가 입력한 내용]을 그린 새로운 4:5 세로 한 컷 이미지를 실제로 생성하세요.
+        인물의 표정과 손짓을 큼직하게 그리고 짙은 갈색 잉크 선, 복숭아색과 금빛 조명, 셀 채색의 그림자, 촘촘하게 그린 배경 소품으로 장면의 감정이나 반전을 보여 주세요. 실사 사진이나 3D 렌더링으로 만들지 마세요.
+        인물이나 핵심 사물은 가운데, 상단과 하단은 제목을 얹을 여백으로 두세요. 그림 속 문자는 앱이 합성합니다.
+        새 일러스트와 함께 게시글 본문, 그 장면만의 짧은 한글 제목과 필요한 경우 반전 한마디를 다음 형식으로 주세요.
+        [HOOK] 이미지 위에 크게 올릴 짧은 한국어 한 줄 (12자 이내)
+        [PUNCHLINE] (어울릴 때만) 이미지 아래에 작게 올릴 짧은 한 줄 (14자 이내, 없으면 생략)
+    """.trimIndent()
+
+    data class WebtoonTextParts(
+        val caption: String,
+        val hook: String,
+        val punchline: String?
+    )
+
+    fun parseWebtoonResponse(raw: String): WebtoonTextParts {
+        val lines = raw.lines()
+        var hook = ""
+        var punchline: String? = null
+        val captionLines = mutableListOf<String>()
+        for (line in lines) {
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("[HOOK]", ignoreCase = true) -> {
+                    hook = trimmed.substringAfter("]").trim().take(24)
+                }
+                trimmed.startsWith("[PUNCHLINE]", ignoreCase = true) -> {
+                    val p = trimmed.substringAfter("]").trim().take(28)
+                    if (p.isNotEmpty() && p != "없음" && p != "생략") punchline = p
+                }
+                else -> captionLines.add(line)
+            }
+        }
+        val caption = captionLines.joinToString("\n").trim()
+        if (hook.isBlank()) {
+            hook = caption.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                ?.take(16)
+                .orEmpty()
+        }
+        return WebtoonTextParts(caption = caption, hook = hook, punchline = punchline)
+    }
+
+    fun overlayWebtoonText(imageBytes: ByteArray, hook: String, punchline: String?): ByteArray? {
+        val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return null
+        val mutable = Bitmap.createBitmap(1080, 1350, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(mutable)
+            val scale = maxOf(1080f / decoded.width, 1350f / decoded.height)
+            val dw = decoded.width * scale
+            val dh = decoded.height * scale
+            val left = (1080f - dw) / 2
+            val top = (1350f - dh) / 2
+            canvas.drawBitmap(decoded, null, RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG))
+            val w = mutable.width.toFloat()
+            val h = mutable.height.toFloat()
+            if (hook.isNotBlank()) {
+                drawOutlinedText(
+                    canvas = canvas,
+                    text = hook,
+                    centerX = w / 2f,
+                    baselineY = h * 0.11f,
+                    maxWidth = w * 0.86f,
+                    textSize = (w * 0.068f).coerceIn(44f, 76f),
+                    fillColor = Color.rgb(255, 232, 102)
+                )
+            }
+            if (!punchline.isNullOrBlank()) {
+                drawOutlinedText(
+                    canvas = canvas,
+                    text = punchline,
+                    centerX = w / 2f,
+                    baselineY = h * 0.92f,
+                    maxWidth = w * 0.88f,
+                    textSize = (w * 0.048f).coerceIn(32f, 54f),
+                    fillColor = Color.rgb(255, 209, 220)
+                )
+            }
+            ByteArrayOutputStream().use { stream ->
+                check(mutable.compress(Bitmap.CompressFormat.PNG, 100, stream))
+                stream.toByteArray()
+            }
+        } finally {
+            decoded.recycle()
+            mutable.recycle()
+        }
+    }
+
+    private fun drawOutlinedText(
+        canvas: Canvas,
+        text: String,
+        centerX: Float,
+        baselineY: Float,
+        maxWidth: Float,
+        textSize: Float,
+        fillColor: Int
+    ) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.textSize = textSize
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        while (paint.measureText(text) > maxWidth && paint.textSize > 26f) {
+            paint.textSize -= 2f
+        }
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = (paint.textSize * 0.18f).coerceAtLeast(6f)
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.color = Color.rgb(24, 18, 16)
+        canvas.drawText(text, centerX, baselineY, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.color = fillColor
+        canvas.drawText(text, centerX, baselineY, paint)
     }
 
     private inline fun png(draw: (Canvas, Paint) -> Unit): ByteArray {

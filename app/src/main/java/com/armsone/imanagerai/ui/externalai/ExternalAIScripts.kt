@@ -1121,7 +1121,7 @@ object ExternalAIScripts {
     }
 
     /** 생성 관찰 및 답변 추출 스크립트 */
-    fun extractAnswerScript(provider: DirectAIProvider): String {
+    fun extractAnswerScript(provider: DirectAIProvider, includeImage: Boolean = false): String {
         val config = providerSelectors(provider)
         return """
             (function() {
@@ -1132,6 +1132,7 @@ object ExternalAIScripts {
                     var preCodeSelectors = ${config.preCode};
                     var errorSelectors = ${config.error};
                     var challengeSelectors = ${config.challenge};
+                    var includeImage = $includeImage;
 
                     function queryAll(selectors) {
                         for (var i = 0; i < selectors.length; i++) {
@@ -1204,36 +1205,71 @@ object ExternalAIScripts {
                         });
                     }
 
-                    var latestEl = assistantEls[currentCount - 1];
+                    var newAssistantEls = currentCount > baseline.count
+                        ? assistantEls.slice(baseline.count)
+                        : [assistantEls[currentCount - 1]];
 
-                    // pre code 블록 우선 추출
-                    var rawText = '';
-                    var codeEls = [];
-                    for (var p = 0; p < preCodeSelectors.length; p++) {
+                    function extractTextFromEl(el) {
+                        var codeEls = [];
+                        for (var p = 0; p < preCodeSelectors.length; p++) {
+                            try {
+                                var found = el.querySelectorAll(preCodeSelectors[p]);
+                                if (found && found.length > 0) {
+                                    codeEls = Array.from(found);
+                                    break;
+                                }
+                            } catch (_) {}
+                        }
+                        if (codeEls.length > 0) {
+                            return codeEls.map(function(c) { return (c.textContent || c.innerText || '').trim(); })
+                                .filter(Boolean)
+                                .join('\n\n');
+                        }
+                        return (el.innerText || el.textContent || '').trim();
+                    }
+
+                    var rawText = newAssistantEls.map(extractTextFromEl).filter(Boolean).join('\n\n');
+
+                    var imageUrl = '';
+                    if (includeImage && currentCount > baseline.count) {
                         try {
-                            var found = latestEl.querySelectorAll(preCodeSelectors[p]);
-                            if (found && found.length > 0) {
-                                codeEls = Array.from(found);
-                                break;
+                            var imgs = [];
+                            function collectImgs(root) {
+                                if (!root) return;
+                                Array.from(root.querySelectorAll('img')).forEach(function(img) {
+                                    if (imgs.indexOf(img) !== -1) return;
+                                    if (!img.complete || img.naturalWidth < 256 || img.naturalHeight < 256) return;
+                                    if (isVisible(img)) imgs.push(img);
+                                });
+                            }
+                            newAssistantEls.forEach(collectImgs);
+                            if (imgs.length === 0) {
+                                newAssistantEls.forEach(function(el) {
+                                    var turn = el.closest ? el.closest('[data-testid*="conversation-turn"], div.agent-turn, article') : null;
+                                    if (turn) collectImgs(turn);
+                                });
+                            }
+                            if (imgs.length > 0) {
+                                imgs.sort(function(a, b) {
+                                    return (b.naturalWidth * b.naturalHeight) - (a.naturalWidth * a.naturalHeight);
+                                });
+                                var targetImg = imgs[0];
+                                imageUrl = targetImg.currentSrc || targetImg.src || '';
                             }
                         } catch (_) {}
                     }
 
-                    if (codeEls.length > 0) {
-                        rawText = codeEls.map(function(c) { return (c.textContent || c.innerText || '').trim(); })
-                            .filter(Boolean)
-                            .join('\n\n');
-                    } else {
-                        rawText = (latestEl.innerText || latestEl.textContent || '').trim();
-                    }
-
-                    var hasNewAnswer = rawText.length > 0 &&
+                    var hasNewText = rawText.length > 0 &&
                         (currentCount > baseline.count || rawText !== (baseline.lastText || ''));
+                    var hasNewImage = includeImage && currentCount > baseline.count && imageUrl.length > 0;
+                    var hasNewAnswer = hasNewText || hasNewImage;
 
                     return JSON.stringify({
                         newAnswer: hasNewAnswer,
                         generating: isGenerating,
-                        text: hasNewAnswer ? rawText : ''
+                        text: hasNewAnswer ? rawText : '',
+                        imageDataUrl: null,
+                        imageUrl: hasNewAnswer && imageUrl ? imageUrl : null
                     });
                 } catch (err) {
                     return JSON.stringify({
@@ -1245,6 +1281,128 @@ object ExternalAIScripts {
                 }
             })();
         """.trimIndent()
+    }
+
+    /** 안정화된 최종 어시스턴트 응답의 대표 이미지를 한 번만 추출하거나 WebView 렌더 캡처 좌표를 반환한다. */
+    fun extractStableImageScript(provider: DirectAIProvider, expectedImageUrl: String? = null): String {
+        val config = providerSelectors(provider)
+        val expectedUrlJson = gson.toJson(expectedImageUrl ?: "")
+        return """
+            (function() {
+                try {
+                    var baseline = window.__sm_ai_baseline;
+                    if (!baseline || typeof baseline.count !== 'number') {
+                        return JSON.stringify({ found: false });
+                    }
+                    var expectedImageUrl = $expectedUrlJson;
+                    var assistantSelectors = ${config.assistant};
+                    var assistantEls = [];
+                    for (var i = 0; i < assistantSelectors.length; i++) {
+                        try {
+                            var list = document.querySelectorAll(assistantSelectors[i]);
+                            if (list && list.length > 0) { assistantEls = Array.from(list); break; }
+                        } catch (_) {}
+                    }
+                    if (assistantEls.length === 0 || assistantEls.length <= baseline.count) {
+                        return JSON.stringify({ found: false });
+                    }
+                    var newAssistantEls = assistantEls.slice(baseline.count);
+                    var imgs = [];
+                    function collectImgs(root) {
+                        if (!root) return;
+                        Array.from(root.querySelectorAll('img')).forEach(function(img) {
+                            if (imgs.indexOf(img) !== -1) return;
+                            if (!img.complete || img.naturalWidth < 256 || img.naturalHeight < 256) return;
+                            var s = window.getComputedStyle(img);
+                            if (s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0' &&
+                                (img.offsetWidth > 0 || img.offsetHeight > 0 || img.getClientRects().length > 0)) {
+                                imgs.push(img);
+                            }
+                        });
+                    }
+                    newAssistantEls.forEach(collectImgs);
+                    if (imgs.length === 0) {
+                        newAssistantEls.forEach(function(el) {
+                            var turn = el.closest ? el.closest('[data-testid*="conversation-turn"], div.agent-turn, article') : null;
+                            if (turn) collectImgs(turn);
+                        });
+                    }
+                    if (imgs.length === 0) return JSON.stringify({ found: false });
+                    imgs.sort(function(a, b) {
+                        return (b.naturalWidth * b.naturalHeight) - (a.naturalWidth * a.naturalHeight);
+                    });
+                    var targetImg = expectedImageUrl
+                        ? imgs.find(function(img) { return (img.currentSrc || img.src || '') === expectedImageUrl; })
+                        : imgs[0];
+                    if (!targetImg) {
+                        return JSON.stringify({ found: false });
+                    }
+                    try { targetImg.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+                    var dataUrl = '';
+                    try {
+                        var maxDim = 1080;
+                        var scale = Math.min(1, maxDim / Math.max(targetImg.naturalWidth, targetImg.naturalHeight));
+                        var cw = Math.max(1, Math.round(targetImg.naturalWidth * scale));
+                        var ch = Math.max(1, Math.round(targetImg.naturalHeight * scale));
+                        var canvas = document.createElement('canvas');
+                        canvas.width = cw;
+                        canvas.height = ch;
+                        var ctx = canvas.getContext('2d');
+                        if (ctx) {
+                            ctx.drawImage(targetImg, 0, 0, cw, ch);
+                            dataUrl = canvas.toDataURL('image/png');
+                        }
+                    } catch (_) {
+                        dataUrl = '';
+                    }
+                    var r = targetImg.getBoundingClientRect();
+                    var vw = window.innerWidth || document.documentElement.clientWidth || 1;
+                    var vh = window.innerHeight || document.documentElement.clientHeight || 1;
+                    var left = Math.max(0, r.left);
+                    var top = Math.max(0, r.top);
+                    var right = Math.min(vw, r.right);
+                    var bottom = Math.min(vh, r.bottom);
+                    var cwRect = right - left;
+                    var chRect = bottom - top;
+                    var inViewport = cwRect > 1 && chRect > 1;
+                    if (!dataUrl && !inViewport) {
+                        return JSON.stringify({ found: false });
+                    }
+                    return JSON.stringify({
+                        found: true,
+                        dataUrl: dataUrl || null,
+                        left: left / vw,
+                        top: top / vh,
+                        width: cwRect / vw,
+                        height: chRect / vh
+                    });
+                } catch (_) {
+                    return JSON.stringify({ found: false });
+                }
+            })();
+        """.trimIndent()
+    }
+
+    data class StableImageCaptureTarget(
+        val found: Boolean,
+        val dataUrl: String? = null,
+        val left: Float = 0f,
+        val top: Float = 0f,
+        val width: Float = 0f,
+        val height: Float = 0f
+    )
+
+    fun parseStableImageCaptureResult(raw: String?): StableImageCaptureTarget {
+        val obj = raw?.let(::parseJsonElement)?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: return StableImageCaptureTarget(found = false)
+        return StableImageCaptureTarget(
+            found = obj.optBoolean("found", false),
+            dataUrl = obj.optNullableString("dataUrl"),
+            left = obj.optFloat("left", 0f),
+            top = obj.optFloat("top", 0f),
+            width = obj.optFloat("width", 0f),
+            height = obj.optFloat("height", 0f)
+        )
     }
 
     /** 오류 감지 스크립트 */
@@ -1693,7 +1851,9 @@ object ExternalAIScripts {
                 ExternalAIPollResult(
                     newAnswer = jsonObject.optBoolean("newAnswer", false),
                     generating = jsonObject.optBoolean("generating", false),
-                    text = jsonObject.optString("text", "")
+                    text = jsonObject.optString("text", ""),
+                    imageDataUrl = jsonObject.optNullableString("imageDataUrl"),
+                    imageUrl = jsonObject.optNullableString("imageUrl")
                 )
             } else {
                 ExternalAIPollResult(newAnswer = false, generating = false, text = "")
@@ -2152,6 +2312,12 @@ object ExternalAIScripts {
         val value = get(key) ?: return defaultValue
         if (value.isJsonNull || !value.isJsonPrimitive) return defaultValue
         return runCatching { value.asInt }.getOrDefault(defaultValue)
+    }
+
+    private fun JsonObject.optFloat(key: String, defaultValue: Float = 0f): Float {
+        val value = get(key) ?: return defaultValue
+        if (value.isJsonNull || !value.isJsonPrimitive) return defaultValue
+        return runCatching { value.asFloat }.getOrDefault(defaultValue)
     }
 
     private fun JsonObject.optString(key: String, defaultValue: String = ""): String {

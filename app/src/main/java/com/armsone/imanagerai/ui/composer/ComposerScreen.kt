@@ -190,6 +190,7 @@ import com.armsone.imanagerai.ui.externalai.ExternalAITimerFormatter
 import com.armsone.imanagerai.ui.externalai.ExternalAITimingProfile
 import com.armsone.imanagerai.ui.externalai.attachOrderedPhotosToProvider
 import com.armsone.imanagerai.ui.externalai.ExternalAIDiagnosticsStore
+import com.armsone.imanagerai.ui.externalai.captureExternalAIImage
 import com.armsone.imanagerai.ui.externalai.dispatchAIBISubmitOnce
 import com.armsone.imanagerai.ui.externalai.drainAIBIDiagnostics
 import com.armsone.imanagerai.ui.externalai.evaluateForAIBI
@@ -1119,10 +1120,11 @@ private fun AiChoiceButtons(viewModel: ComposerViewModel, state: ComposerUiState
 
     // 설정이 꺼져 있으면 백그라운드 WebView, 켜져 있으면 보이는 WebView에서 수행한다.
     val automationProvider = state.activeAutomationProvider
+    val useBrowserSheet = showsExternalAIBrowser
     if (
         state.isGenerating &&
         automationProvider != null &&
-        !showsExternalAIBrowser &&
+        !useBrowserSheet &&
         !state.isFallbackBrowserVisible
     ) {
         HiddenExternalAIWebView(
@@ -1141,6 +1143,10 @@ private fun AiChoiceButtons(viewModel: ComposerViewModel, state: ComposerUiState
             },
             onSuccess = { answer ->
                 viewModel.importAIResult(answer, automationProvider, context)
+            },
+            expectImage = state.mediaItems.isEmpty() && state.idea.isNotBlank(),
+            onSuccessWithImage = { answer, imageBytes ->
+                viewModel.importAIResult(answer, automationProvider, context, imageBytes)
             }
         )
     }
@@ -1149,7 +1155,7 @@ private fun AiChoiceButtons(viewModel: ComposerViewModel, state: ComposerUiState
     if (
         state.isGenerating &&
         automationProvider != null &&
-        (showsExternalAIBrowser || state.isFallbackBrowserVisible)
+        (useBrowserSheet || state.isFallbackBrowserVisible)
     ) {
         ExternalAISurface(
             provider = automationProvider,
@@ -1158,7 +1164,7 @@ private fun AiChoiceButtons(viewModel: ComposerViewModel, state: ComposerUiState
             prompt = viewModel.externalPrompt(),
             attachments = state.activeAttachments,
             onClose = {
-                if (showsExternalAIBrowser) {
+                if (useBrowserSheet) {
                     if (viewModel.state.value.isGenerating) {
                         viewModel.cancelGeneration()
                     }
@@ -1171,8 +1177,12 @@ private fun AiChoiceButtons(viewModel: ComposerViewModel, state: ComposerUiState
                 viewModel.onAutomationError(err, automationProvider)
             },
             autoImportOnComplete = true,
+            expectImage = state.mediaItems.isEmpty() && state.idea.isNotBlank(),
             onImport = { text ->
                 viewModel.importAIResult(text, automationProvider, context)
+            },
+            onImportWithImage = { text, imageBytes ->
+                viewModel.importAIResult(text, automationProvider, context, imageBytes)
             },
             appearance = appearance
         )
@@ -1257,8 +1267,13 @@ private fun GenerationStatusCard(
             if (state.automationPhase == ExternalAIAutomationPhase.SUBMITTED ||
                 state.automationPhase == ExternalAIAutomationPhase.WAITING_ELAPSED
             ) {
+                val timeoutSeconds = if (state.activeAttachments.isEmpty() && state.idea.isNotBlank()) {
+                    180L
+                } else {
+                    ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS
+                }
                 LinearProgressIndicator(
-                    progress = { ExternalAITimerFormatter.progress(state.automationElapsedSeconds) },
+                    progress = { ExternalAITimerFormatter.progress(state.automationElapsedSeconds, timeoutSeconds) },
                     modifier = Modifier.fillMaxWidth(),
                     color = BrandTheme.accent
                 )
@@ -1284,7 +1299,9 @@ internal fun HiddenExternalAIWebView(
     onSubmitted: () -> Unit,
     onFallbackRequired: (ExternalAIFallbackReason) -> Unit,
     onError: (String?) -> Unit,
-    onSuccess: (String) -> Unit
+    onSuccess: (String) -> Unit,
+    expectImage: Boolean = false,
+    onSuccessWithImage: ((String, ByteArray?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val diagnostics = remember { ExternalAIDiagnosticsStore(context) }
@@ -1538,15 +1555,26 @@ internal fun HiddenExternalAIWebView(
 
         // 응답 관찰 루프
         var stabilityState = ExternalAIStabilityState()
+        var latestAnswer = ""
         val observationStarted = android.os.SystemClock.elapsedRealtime()
+        val observationTimeoutMs = if (expectImage) 180_000L else 119_000L
         while (isAutomationActive) {
             delay(timings.observationCadenceMs)
-            if (android.os.SystemClock.elapsedRealtime() - observationStarted >= 119_000L) {
+            if (android.os.SystemClock.elapsedRealtime() - observationStarted >= observationTimeoutMs) {
                 runFinished = true
                 isAutomationActive = false
+                if (expectImage && latestAnswer.isNotBlank() && onSuccessWithImage != null) {
+                    diagnostics.record(diagnosticRun, "result_applied", mapOf("response_length" to latestAnswer.length))
+                    diagnostics.record(diagnosticRun, "run_completed")
+                    onSuccessWithImage(latestAnswer, null)
+                    return@LaunchedEffect
+                }
                 wv.evaluateJavascript(ExternalAIScripts.cancelTaskScript(), null)
                 diagnostics.record(diagnosticRun, "generation_failed")
-                onError("1분 59초 동안 답변이 없어서 중단했어요. 다시 시도해 주세요.")
+                onError(
+                    if (expectImage) "3분 동안 웹툰 답변이 없어서 중단했어요. 다시 시도해 주세요."
+                    else "1분 59초 동안 답변이 없어서 중단했어요. 다시 시도해 주세요."
+                )
                 return@LaunchedEffect
             }
             wv.drainAIBIDiagnostics(provider, diagnostics, diagnosticRun)
@@ -1565,17 +1593,34 @@ internal fun HiddenExternalAIWebView(
             }
 
             val answerRes = suspendCancellableCoroutine<String?> { cont ->
-                wv.evaluateJavascript(ExternalAIScripts.extractAnswerScript(provider)) { if (cont.isActive) cont.resume(it) }
+                wv.evaluateJavascript(ExternalAIScripts.extractAnswerScript(provider, includeImage = expectImage)) { if (cont.isActive) cont.resume(it) }
             }
             val poll = ExternalAIScripts.parsePollResult(answerRes)
-            val nextStability = ExternalAIStabilityReducer.step(stabilityState, poll)
+            if (poll.text.isNotBlank()) {
+                latestAnswer = poll.text
+            }
+            val nextStability = ExternalAIStabilityReducer.step(stabilityState, poll, requireImage = expectImage)
             stabilityState = nextStability
 
             if (nextStability.isStable && nextStability.stableAnswer != null) {
+                val imageBytes = if (expectImage) {
+                    wv.captureExternalAIImage(provider, expectedImageUrl = poll.imageUrl)
+                } else null
+                if (expectImage && imageBytes == null && nextStability.stableAnswer.isBlank()) {
+                    runFinished = true
+                    isAutomationActive = false
+                    diagnostics.record(diagnosticRun, "generation_failed")
+                    onError("웹툰 이미지를 가져오지 못했어요. 다시 시도해 주세요.")
+                    return@LaunchedEffect
+                }
                 runFinished = true
                 diagnostics.record(diagnosticRun, "result_applied", mapOf("response_length" to nextStability.stableAnswer.length))
                 diagnostics.record(diagnosticRun, "run_completed")
-                onSuccess(nextStability.stableAnswer)
+                if (onSuccessWithImage != null) {
+                    onSuccessWithImage(nextStability.stableAnswer, imageBytes)
+                } else {
+                    onSuccess(nextStability.stableAnswer)
+                }
                 return@LaunchedEffect
             }
         }

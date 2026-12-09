@@ -524,6 +524,12 @@ class ComposerViewModel : ViewModel() {
             update { it.copy(errorMessage = "이야기나 사진을 입력해 주세요.") }
             return
         }
+        if (!hasPhoto && trimmedIdea.isNotEmpty() &&
+            provider != DirectAIProvider.OPEN_AI && provider != DirectAIProvider.GEMINI
+        ) {
+            update { it.copy(errorMessage = "웹툰 이미지 생성은 ChatGPT 또는 Gemini에서만 지원돼요.") }
+            return
+        }
         timerJob?.cancel()
         generationJob?.cancel()
         externalGenerationStartTime = System.currentTimeMillis()
@@ -550,7 +556,11 @@ class ComposerViewModel : ViewModel() {
         }
         generationJob = viewModelScope.launch {
             try {
-                val attachments = withContext(Dispatchers.Default) { makeSelectedPhotoAttachments() }
+                val attachments = if (imageCount > 0) {
+                    withContext(Dispatchers.IO) { makeSelectedPhotoAttachments() }
+                } else {
+                    emptyList()
+                }
                 update { state ->
                     if (!state.isGenerating || state.pendingExternalProvider != provider) state else state.copy(
                         activeAutomationProvider = provider,
@@ -582,20 +592,23 @@ class ComposerViewModel : ViewModel() {
 
     fun onAutomationSubmitted() {
         timerJob?.cancel()
+        val expectImage = _state.value.mediaItems.isEmpty() && trimmedIdea.isNotEmpty()
+        val timeoutSeconds = if (expectImage) 180L else ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS
         update { state ->
             state.copy(
                 automationPhase = ExternalAIAutomationPhase.SUBMITTED,
                 automationElapsedSeconds = 0L,
                 automationStepTitle = "정보를 보냈어요",
-                automationStepSubtitle = ExternalAITimerFormatter.formatWaitingStatus(0L)
+                automationStepSubtitle = ExternalAITimerFormatter.formatWaitingStatus(0L, timeoutSeconds)
             )
         }
         timerJob = viewModelScope.launch {
+            val timerDeadlineSeconds = if (expectImage) timeoutSeconds + 2L else timeoutSeconds
             var elapsed = 0L
             while (true) {
                 delay(1000L)
                 elapsed += 1L
-                if (elapsed >= ExternalAITimerFormatter.GENERATION_TIMEOUT_SECONDS) {
+                if (elapsed >= timerDeadlineSeconds) {
                     generationJob?.cancel()
                     update { s ->
                         s.copy(
@@ -608,7 +621,11 @@ class ComposerViewModel : ViewModel() {
                             automationStepSubtitle = null,
                             fallbackReason = null,
                             isFallbackBrowserVisible = false,
-                            errorMessage = "1분 59초 동안 답변이 없어서 중단했어요. 다시 시도해 주세요.",
+                            errorMessage = if (expectImage) {
+                                "3분 동안 웹툰 답변이 없어서 중단했어요. 다시 시도해 주세요."
+                            } else {
+                                "1분 59초 동안 답변이 없어서 중단했어요. 다시 시도해 주세요."
+                            },
                             automationRequestId = s.automationRequestId + 1
                         )
                     }
@@ -622,7 +639,7 @@ class ComposerViewModel : ViewModel() {
                             automationPhase = ExternalAIAutomationPhase.WAITING_ELAPSED,
                             automationElapsedSeconds = elapsed,
                             automationStepTitle = "답변을 기다리는 중",
-                            automationStepSubtitle = ExternalAITimerFormatter.formatWaitingStatus(elapsed)
+                            automationStepSubtitle = ExternalAITimerFormatter.formatWaitingStatus(elapsed, timeoutSeconds)
                         )
                     }
                 }
@@ -676,8 +693,12 @@ class ComposerViewModel : ViewModel() {
             hasPhoto && trimmedIdea.isEmpty() ->
                 profile.photoOnlyPrompt(profile.mood, profile.preferredLength, imageCount)
             else ->
-                profile.generationPrompt(trimmedIdea, profile.mood, profile.preferredLength) +
-                    (if (_state.value.mediaItems.isEmpty()) "\n\n" + StoryIllustration.instruction else "")
+                if (_state.value.mediaItems.isEmpty()) {
+                    StoryIllustration.webtoonInstruction + "\n\n" +
+                        profile.generationPrompt(trimmedIdea, profile.mood, profile.preferredLength, withWebtoon = true)
+                } else {
+                    profile.generationPrompt(trimmedIdea, profile.mood, profile.preferredLength)
+                }
         }
     }
 
@@ -704,10 +725,26 @@ class ComposerViewModel : ViewModel() {
         }
     }
 
-    fun importAIResult(text: String, provider: DirectAIProvider, context: Context? = null) {
+    fun importAIResult(
+        text: String,
+        provider: DirectAIProvider,
+        context: Context? = null,
+        generatedImageBytes: ByteArray? = null
+    ) {
         val textOnly = _state.value.mediaItems.isEmpty() && trimmedIdea.isNotEmpty()
         val response = ExternalAIAnswerCleaner.clean(text, provider)
-        val cleanedText = if (textOnly) response.substringBefore(StoryIllustration.marker).trim() else response
+        val webtoonParts = if (textOnly) StoryIllustration.parseWebtoonResponse(response) else null
+        val rawCaption = webtoonParts?.caption ?: response
+        val cleanedText = if (textOnly && rawCaption.isEmpty() && generatedImageBytes != null) {
+            trimmedIdea
+        } else {
+            rawCaption
+        }
+        val effectiveHook = if (textOnly && webtoonParts != null && webtoonParts.hook.isBlank() && generatedImageBytes != null) {
+            trimmedIdea.take(16)
+        } else {
+            webtoonParts?.hook.orEmpty()
+        }
         if (cleanedText.isEmpty()) {
             update {
                 it.copy(
@@ -751,8 +788,12 @@ class ComposerViewModel : ViewModel() {
             targetCharacterCount = null,
             destinationCharacterLimit = null
         )
-        val drawing = if (textOnly) StoryIllustration.render(response.substringAfter(StoryIllustration.marker, "")) else null
-        val illustration = if (textOnly) ComposerMedia(drawing ?: StoryIllustration.captionCard(signature.idea), MediaKind.IMAGE, "png", post.id) else null
+        val renderedWebtoon = if (textOnly && generatedImageBytes != null && webtoonParts != null) {
+            StoryIllustration.overlayWebtoonText(generatedImageBytes, effectiveHook, webtoonParts.punchline)
+                ?: generatedImageBytes
+        } else null
+        val imageFailed = textOnly && generatedImageBytes == null
+        val illustration = if (renderedWebtoon != null) ComposerMedia(renderedWebtoon, MediaKind.IMAGE, "png", post.id) else null
         val candidate = CaptionCandidate(
             illustration = illustration,
             source = provider.captionSource,
@@ -770,12 +811,12 @@ class ComposerViewModel : ViewModel() {
                 isGenerating = false,
                 activeAutomationProvider = null,
                 activeAttachments = emptyList(),
-                automationPhase = ExternalAIAutomationPhase.COMPLETED,
+                automationPhase = if (imageFailed) ExternalAIAutomationPhase.ERROR else ExternalAIAutomationPhase.COMPLETED,
+                errorMessage = if (imageFailed) "웹툰 이미지를 가져오지 못했어요. 글은 먼저 가져왔으니 필요하면 다시 시도해 주세요." else null,
                 fallbackReason = null,
                 isFallbackBrowserVisible = false,
                 pendingExternalProvider = null,
-                errorMessage = null,
-                statusMessage = if (drawing != null) "글과 일러스트를 만들었어요" else if (illustration != null) "글과 글귀 카드를 만들었어요" else if (validationReport(candidate).passesAllRules) {
+                statusMessage = if (renderedWebtoon != null) "글과 웹툰을 만들었어요" else if (validationReport(candidate).passesAllRules) {
                     "${provider.title} 결과 가져옴"
                 } else {
                     "가져옴 · 기준 확인 필요"

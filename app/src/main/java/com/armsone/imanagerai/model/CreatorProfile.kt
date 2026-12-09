@@ -52,7 +52,8 @@ data class CreatorProfile(
     fun generationPrompt(
         idea: String,
         mood: PostMood = this.mood,
-        length: PostLength = this.preferredLength
+        length: PostLength = this.preferredLength,
+        withWebtoon: Boolean = false
     ): String {
         val trimmed = idea.trim()
         val parts = mutableListOf<String>()
@@ -60,7 +61,7 @@ data class CreatorProfile(
         parts.add("[내가 입력한 내용]\n$trimmed")
 
         val resultLines = mutableListOf<String>()
-        resultLines.add("위 내용을 바탕으로 한국어 글을 쓰고, 완성 문구만 출력해.")
+        resultLines.add(if (withWebtoon) "함께 올릴 한국어 본문에 다음 글쓰기 설정을 적용해." else "위 내용을 바탕으로 한국어 글을 쓰고, 완성 문구만 출력해.")
         resultLines.add("- 글자 수: $characterCountPromptInstruction")
         resultLines.add("- 나잇대: ${ageGroup.promptAudienceHint}")
         resultLines.add("- 분위기: ${mood.rawValue}")

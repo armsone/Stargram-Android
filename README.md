@@ -5,7 +5,8 @@ iOS SwiftUI 앱 `/Stargram`의 도달 가능한 두 탭(**만들기**, **내 설
 
 - applicationId: `com.armsone.starmanager` (기존 설치 앱 연속성 유지) · namespace: `com.armsone.imanagerai` · minSdk 26 · target/compileSdk 37 · Java/Kotlin 17
 - Gradle 루트 프로젝트: `Stargram-Android`
-- 앱 버전: `2.5.1` · versionCode `346666` · 표시 빌드 `202608291746`
+- 앱 버전 `2.8.5` · versionCode `527044` · 표시 빌드 `202701020004`
+- 외부 AI에서 작성 중인 초안을 보호하고 사진 첨부와 요청 전송이 반복되지 않도록 했습니다. 웹툰 그림만 도착하면 그림을 보관하고 글을 따로 요청할 수 있게 안내합니다.
 - 폰/태블릿 지원, 화면 회전 잠금 없음, 라이트 테마 강제(iOS `preferredColorScheme(.light)` 대응)
 - 설정에서 GitHub Releases의 서명 APK 업데이트를 자동 또는 수동으로 확인·다운로드하고 시스템 설치자로 넘깁니다 (`Stargram-Android` 기본, 이전 `iManagerAI-Android`, `iManager-Android`, `StarManager-Android` 릴리스 호환).
 - 자동화는 기본으로 꺼져 있으며 사용자가 설정에서 켜면 앱 실행·15초 복귀 시 사진 선택부터 AI 전달까지 이어집니다. 외부 사진 공유와 카메라 바로가기는 이 설정과 무관하게 사용할 수 있습니다.
@@ -19,6 +20,8 @@ Gradle wrapper 9.5가 포함되어 있습니다.
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
+
+배포용 APK는 Android SDK 37을 설치하고 `./gradlew :app:assembleRelease`로 만듭니다. 기존 사용자에게 업데이트를 제공하려면 이전 배포와 동일한 서명 키를 별도로 복원해야 합니다. 새 환경에서 생성된 디버그 키로 서명한 APK는 기존 앱을 업데이트할 수 없습니다.
 
 버전: AGP 9.3.0 · Kotlin Compose plugin 2.3.21 · Compose BOM 2024.12.01
 
@@ -73,4 +76,4 @@ adb shell am start -n com.armsone.starmanager/com.armsone.imanagerai.MainActivit
 - Android 공유 시트는 완료/취소 콜백이 없어 iOS의 "공유 완료/취소" 상태 메시지 분기는
   생략되고, 공유 직전 상태 메시지("문구 복사됨" 등)만 표시합니다.
 - 프리셋 삭제는 iOS 스와이프 대신 명시적 삭제 버튼입니다.
-- 새 Automation Studio 전체 화면은 동일 픽스처의 iPhone·Android 페어 캡처가 남아 있어 픽셀 패리티를 아직 확정하지 않았습니다. 현재 릴리스 후보는 JVM 단위 테스트, lint, `assembleRelease`, 3대 실기기 교체 설치를 통과했습니다. 자세한 증거 상태는 `.parity/ledger.json`에 기록합니다.
+- 새 Automation Studio 전체 화면은 동일 픽스처의 iPhone·Android 페어 캡처가 남아 있어 픽셀 패리티를 아직 확정하지 않았습니다. 2.8.5에서는 `ExternalAIParityTest` 36개와 `assembleRelease`가 통과했고 트라이폴드 한 대의 설치 파일이 배포용 APK와 일치했습니다. 각 AI 서비스에서 실제 전송까지 확인한 결과는 포함하지 않습니다.

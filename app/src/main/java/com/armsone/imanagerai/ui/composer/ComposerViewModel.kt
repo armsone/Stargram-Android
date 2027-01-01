@@ -608,6 +608,7 @@ class ComposerViewModel : ViewModel() {
             while (true) {
                 delay(1000L)
                 elapsed += 1L
+                if (!_state.value.isGenerating) break
                 if (elapsed >= timerDeadlineSeconds) {
                     generationJob?.cancel()
                     update { s ->
@@ -657,12 +658,15 @@ class ComposerViewModel : ViewModel() {
         }
     }
 
+    /**
+     * 사용자가 AI 화면을 닫으면 그 요청은 취소다. 생성 중 상태를 남긴 채 화면만 닫으면 숨김 WebView 가 다시
+     * 만들어져 사진 첨부와 전송이 반복된다.
+     */
     fun dismissFallbackBrowser() {
-        update {
-            it.copy(
-                isFallbackBrowserVisible = false,
-                fallbackReason = null
-            )
+        if (_state.value.isGenerating) {
+            cancelGeneration()
+        } else {
+            update { it.copy(isFallbackBrowserVisible = false, fallbackReason = null) }
         }
     }
 
@@ -734,18 +738,14 @@ class ComposerViewModel : ViewModel() {
         val textOnly = _state.value.mediaItems.isEmpty() && trimmedIdea.isNotEmpty()
         val response = ExternalAIAnswerCleaner.clean(text, provider)
         val webtoonParts = if (textOnly) StoryIllustration.parseWebtoonResponse(response) else null
-        val rawCaption = webtoonParts?.caption ?: response
-        val cleanedText = if (textOnly && rawCaption.isEmpty() && generatedImageBytes != null) {
-            trimmedIdea
-        } else {
-            rawCaption
+        if (webtoonParts != null && !webtoonParts.hasCaption && generatedImageBytes != null) {
+            importImageWithoutCaption(provider, generatedImageBytes)
+            return
         }
-        val effectiveHook = if (textOnly && webtoonParts != null && webtoonParts.hook.isBlank() && generatedImageBytes != null) {
-            trimmedIdea.take(16)
-        } else {
-            webtoonParts?.hook.orEmpty()
-        }
+        val cleanedText = webtoonParts?.caption ?: response
+        val effectiveHook = webtoonParts?.hook.orEmpty()
         if (cleanedText.isEmpty()) {
+            timerJob?.cancel()
             update {
                 it.copy(
                     isGenerating = false,
@@ -822,6 +822,25 @@ class ComposerViewModel : ViewModel() {
                     "가져옴 · 기준 확인 필요"
                 },
                 lastImportSuccessToken = System.currentTimeMillis()
+            )
+        }
+    }
+
+    /** 이미지는 왔지만 본문이 없는 답변. 입력한 글을 AI 결과인 것처럼 바꾸지 않고 사실대로 알린다. */
+    private fun importImageWithoutCaption(provider: DirectAIProvider, imageBytes: ByteArray) {
+        timerJob?.cancel()
+        update {
+            it.copy(
+                mediaItems = listOf(ComposerMedia(imageBytes, MediaKind.IMAGE, "png")),
+                isGenerating = false,
+                activeAutomationProvider = null,
+                activeAttachments = emptyList(),
+                automationPhase = ExternalAIAutomationPhase.ERROR,
+                errorMessage = "${provider.title}가 웹툰 이미지만 보내고 글은 보내지 않았어요. AI를 한 번 더 누르면 이 이미지로 글을 써요.",
+                fallbackReason = null,
+                isFallbackBrowserVisible = false,
+                pendingExternalProvider = null,
+                statusMessage = null
             )
         }
     }

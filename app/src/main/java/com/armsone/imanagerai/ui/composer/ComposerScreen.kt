@@ -189,6 +189,7 @@ import com.armsone.imanagerai.ui.externalai.ExternalAISurfaceMode
 import com.armsone.imanagerai.ui.externalai.ExternalAITimerFormatter
 import com.armsone.imanagerai.ui.externalai.ExternalAITimingProfile
 import com.armsone.imanagerai.ui.externalai.attachOrderedPhotosToProvider
+import com.armsone.imanagerai.ui.externalai.prepareFreshAIBIComposer
 import com.armsone.imanagerai.ui.externalai.ExternalAIDiagnosticsStore
 import com.armsone.imanagerai.ui.externalai.captureExternalAIImage
 import com.armsone.imanagerai.ui.externalai.dispatchAIBISubmitOnce
@@ -1163,15 +1164,7 @@ private fun AiChoiceButtons(viewModel: ComposerViewModel, state: ComposerUiState
             fallbackReason = state.fallbackReason,
             prompt = viewModel.externalPrompt(),
             attachments = state.activeAttachments,
-            onClose = {
-                if (useBrowserSheet) {
-                    if (viewModel.state.value.isGenerating) {
-                        viewModel.cancelGeneration()
-                    }
-                } else {
-                    viewModel.dismissFallbackBrowser()
-                }
-            },
+            onClose = { viewModel.dismissFallbackBrowser() },
             onSubmitted = viewModel::onAutomationSubmitted,
             onError = { err ->
                 viewModel.onAutomationError(err, automationProvider)
@@ -1467,7 +1460,8 @@ internal fun HiddenExternalAIWebView(
         if (attachments.isNotEmpty() && nativeAttachmentBatch.uris.size != attachments.size) return@LaunchedEffect
         nativeAttachmentBatch.resetDelivery()
         val wv = webViewRef ?: return@LaunchedEffect
-        val startTime = System.currentTimeMillis()
+        var startTime = System.currentTimeMillis()
+        var composerPrepared = false
         var baselineCaptured = false
         var baselineCount = 0
         var attachmentHandled = attachments.isEmpty()
@@ -1479,6 +1473,20 @@ internal fun HiddenExternalAIWebView(
         while (isAutomationActive && System.currentTimeMillis() - startTime < timings.visibleAutoFillTimeoutMs) {
             val url = wv.url
             if (ExternalAISecurityPolicy.canInjectScript(url, provider)) {
+                if (!composerPrepared) {
+                    val fresh = wv.prepareFreshAIBIComposer(provider) {
+                        diagnostics.record(diagnosticRun, "composer_cleared")
+                    }
+                    if (!fresh) {
+                        isAutomationActive = false
+                        runFinished = true
+                        diagnostics.record(diagnosticRun, "composer_draft_present")
+                        onFallbackRequired(ExternalAIFallbackReason.COMPOSER_HAS_DRAFT)
+                        return@LaunchedEffect
+                    }
+                    composerPrepared = true
+                    startTime = System.currentTimeMillis()
+                }
                 if (!baselineCaptured) {
                     val baselineRes = suspendCancellableCoroutine<String?> { cont ->
                         wv.evaluateJavascript(ExternalAIScripts.recordBaselineScript(provider)) { if (cont.isActive) cont.resume(it) }
@@ -1493,7 +1501,10 @@ internal fun HiddenExternalAIWebView(
                 if (!attachmentHandled && !attachmentAttempted) {
                     attachmentAttempted = true
                     diagnostics.record(diagnosticRun, "attachment_started", mapOf("expected_count" to attachments.size))
-                    attachmentHandled = attachOrderedPhotosToProvider(wv, provider, attachments, timings)
+                    attachmentHandled = attachOrderedPhotosToProvider(wv, provider, attachments, timings) {
+                        nativeAttachmentBatch.hasDelivered
+                    }
+                    startTime = System.currentTimeMillis()
                     dismissHiddenAIBIKeyboard(context, wv)
                     if (!attachmentHandled) {
                         isAutomationActive = false

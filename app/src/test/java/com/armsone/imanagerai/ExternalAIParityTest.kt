@@ -256,19 +256,53 @@ class ExternalAIParityTest {
     }
 
     @Test
-    fun `전송 에스컬레이션 스크립트에 4단계 모달리티가 포함되어 있다`() {
-        val script1 = ExternalAIScripts.submitPromptScript(DirectAIProvider.OPEN_AI, attemptNumber = 1)
-        assertTrue(script1.contains("BUTTON_CLICK"))
+    fun `전송 스크립트는 시도 번호와 무관하게 전송을 먼저 예약하고 한 번만 실행한다`() {
+        val scripts = (1..4).map {
+            ExternalAIScripts.submitPromptScript(DirectAIProvider.OPEN_AI, attemptNumber = it)
+        }
+        assertEquals(1, scripts.distinct().size)
+        val script = scripts.first()
+        assertTrue(script.contains("BUTTON_CLICK"))
+        // 다른 방식으로 다시 보내는 에스컬레이션은 중복 전송이 되므로 없어야 한다.
+        listOf(
+            "POINTER_TOUCH_CLICK",
+            "FORM_REQUEST_SUBMIT",
+            "ENTER_KEY_EVENT",
+            "requestSubmit",
+            "KeyboardEvent"
+        ).forEach { assertFalse(it, script.contains(it)) }
+        assertEquals(1, occurrences(script, ".click()"))
+        assertSafeDispatch(script, dispatch = "b.click();")
 
-        val script2 = ExternalAIScripts.submitPromptScript(DirectAIProvider.OPEN_AI, attemptNumber = 2)
-        assertTrue(script2.contains("POINTER_TOUCH_CLICK"))
-
-        val script3 = ExternalAIScripts.submitPromptScript(DirectAIProvider.OPEN_AI, attemptNumber = 3)
-        assertTrue(script3.contains("FORM_REQUEST_SUBMIT"))
-
-        val script4 = ExternalAIScripts.submitPromptScript(DirectAIProvider.OPEN_AI, attemptNumber = 4)
-        assertTrue(script4.contains("ENTER_KEY_EVENT"))
+        // 실제 앱이 쓰는 경로: 좌표를 돌려주기 전에 전송을 예약하고, 누르기는 네이티브가 한 번만 한다.
+        DirectAIProvider.visibleProviders.forEach { provider ->
+            val claim = ExternalAIScripts.claimNativeSubmissionScript(provider, expectedCount = 8)
+            assertTrue(claim.contains("window.__sm_expected_attachments=8;"))
+            assertFalse(claim.contains(".click()"))
+            assertSafeDispatch(claim, dispatch = "return JSON.stringify({found:true")
+        }
     }
+
+    private fun assertSafeDispatch(script: String, dispatch: String) {
+        assertTrue(script.contains("s.cancelled || s.stale || s.error || s.challenge || s.loginRequired"))
+        assertTrue(script.contains("s.ambiguous || s.attachmentsReady === false"))
+        assertTrue(script.contains("s.ready === true && !s.attempted && !s.generating"))
+        assertTrue(script.contains("cancelled:window.__sm_cancelled===true"))
+        assertTrue(script.contains("attempted:window.__sm_submit_dispatched===true"))
+        assertTrue(script.contains("generating:smGenerating,attachmentsReady:smAttachmentsReady"))
+        assertTrue(script.contains("smExpected===0||attachmentCount()===smExpected"))
+        assertTrue(script.contains("if(window.__sm_cancelled || window.__sm_submit_dispatched) return null;"))
+        assertTrue(script.contains("if(expected>0 && attachmentCount()!==expected) return null;"))
+
+        assertEquals(1, occurrences(script, "window.__sm_submit_dispatched=true"))
+        val gate = script.indexOf("!==\"send\")return")
+        val reserve = script.indexOf("window.__sm_submit_dispatched=true")
+        assertTrue(gate >= 0)
+        assertTrue(gate < reserve)
+        assertTrue(reserve < script.indexOf(dispatch))
+    }
+
+    private fun occurrences(text: String, token: String): Int = text.split(token).size - 1
 
     @Test
     fun `전송 검증 스크립트에 입력 비워짐, 메시지 수 증가, 생성 인디케이터 확인이 포함되어 있다`() {
@@ -296,6 +330,14 @@ class ExternalAIParityTest {
         assertTrue(script.contains("JSON.stringify"))
         assertTrue(script.contains("isLoggedIn"))
         assertTrue(script.contains("hasChallenge"))
+        assertTrue(script.contains("Array.from(document.images).forEach"))
+        assertTrue(script.contains("knownImages.add(img.currentSrc)"))
+        assertTrue(script.contains("knownImages.add(img.src)"))
+        val empty = ExternalAIScripts.ComposerState(ready = true, count = 0, own = 0, ownText = true)
+        assertTrue(empty.availableForInput)
+        assertFalse(empty.copy(ownText = false).availableForInput)
+        assertFalse(empty.copy(ready = false).availableForInput)
+        assertFalse(empty.copy(count = 1).availableForInput)
     }
 
     @Test
@@ -344,7 +386,31 @@ class ExternalAIParityTest {
         assertTrue(commit.contains("batch.files.length !== batch.expectedCount"))
         assertTrue(commit.contains("new DataTransfer"))
         assertTrue(commit.contains("input.dispatchEvent(new Event('change'"))
-        assertTrue(confirm.contains("maximumVisibleCount === 8"))
+
+        // 배치가 완성되고 여러 장을 받을 수 있을 때만, 전체를 한 번에 넣는다.
+        assertEquals(1, occurrences(commit, "input.files = "))
+        assertEquals(1, occurrences(commit, "input.dispatchEvent(new Event('change'"))
+        assertEquals(1, occurrences(commit, "input.dispatchEvent(new Event('input'"))
+        assertTrue(commit.contains("batch.expectedCount > 1 && !input.multiple"))
+        val incomplete = commit.indexOf("ATTACHMENT_BATCH_INCOMPLETE")
+        val singleOnly = commit.indexOf("MULTIPLE_SELECTION_UNSUPPORTED")
+        val assign = commit.indexOf("input.files = transfer.files;")
+        // ChatGPT 는 change 처리 중 입력을 비우므로 이벤트 전에 센다.
+        val count = commit.indexOf("var acceptedCount = input.files.length;")
+        val change = commit.indexOf("input.dispatchEvent(new Event('change'")
+        assertTrue(incomplete >= 0)
+        assertTrue(incomplete < singleOnly)
+        assertTrue(singleOnly < assign)
+        assertTrue(assign < count)
+        assertTrue(count < change)
+
+        // 취소됐거나 이미 전송한 작업에는 사진을 더 쓰지 않는다.
+        listOf(begin, commit).forEach {
+            assertTrue(it.contains("window.__sm_cancelled || window.__sm_submit_dispatched"))
+        }
+        // 작성창이 확인되고 미리보기 수가 정확히 8장일 때만 확정한다.
+        assertTrue(confirm.contains("confirmed:!window.__sm_cancelled&&(!!composer||"))
+        assertTrue(confirm.contains("&&count===8,previewCount:count"))
     }
 
     @Test

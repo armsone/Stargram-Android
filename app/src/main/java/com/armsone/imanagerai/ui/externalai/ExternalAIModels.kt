@@ -99,6 +99,10 @@ enum class ExternalAIFallbackReason(
         bannerText = "선택한 사진을 모두 첨부해 주세요",
         detailText = "화면의 첨부 버튼으로 선택한 사진을 모두 추가하면 이어서 자동으로 진행돼요."
     ),
+    COMPOSER_HAS_DRAFT(
+        bannerText = "작성창에 남아 있는 내용이 있어요",
+        detailText = "남은 사진을 직접 보내거나 지우면 이어서 자동으로 진행돼요."
+    ),
     MANUAL_INPUT_REQUIRED(
         bannerText = "입력창을 찾지 못했어요",
         detailText = "화면에서 로그인이나 입력을 직접 확인해 주세요."

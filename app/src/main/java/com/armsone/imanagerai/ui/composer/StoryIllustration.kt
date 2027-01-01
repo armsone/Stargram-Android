@@ -84,26 +84,37 @@ internal object StoryIllustration {
         따뜻한 손그림 한국 일상 웹툰 그림체로, 아래 [내가 입력한 내용]을 그린 새로운 4:5 세로 한 컷 이미지를 실제로 생성하세요.
         인물의 표정과 손짓을 큼직하게 그리고 짙은 갈색 잉크 선, 복숭아색과 금빛 조명, 셀 채색의 그림자, 촘촘하게 그린 배경 소품으로 장면의 감정이나 반전을 보여 주세요. 실사 사진이나 3D 렌더링으로 만들지 마세요.
         인물이나 핵심 사물은 가운데, 상단과 하단은 제목을 얹을 여백으로 두세요. 그림 속 문자는 앱이 합성합니다.
+        그림 안에는 제목, 본문, 해시태그, 말풍선 글 등 어떤 글자도 그리지 마세요.
+        이미지만 보내지 마세요. 먼저 게시글 본문을 그림 밖의 채팅 글로 모두 적은 다음, 같은 답변에서 이어서 이미지를 생성하세요.
         새 일러스트와 함께 게시글 본문, 그 장면만의 짧은 한글 제목과 필요한 경우 반전 한마디를 다음 형식으로 주세요.
         [HOOK] 이미지 위에 크게 올릴 짧은 한국어 한 줄 (12자 이내)
         [PUNCHLINE] (어울릴 때만) 이미지 아래에 작게 올릴 짧은 한 줄 (14자 이내, 없으면 생략)
     """.trimIndent()
 
+    private val imageStatus = Regex(
+        """(?:이미지(?:가|를)? (?:준비되었습니다|생성되었습니다|생성 완료|생성됨|생성했어요)|image (?:created|generated|ready))[.!。]?""",
+        RegexOption.IGNORE_CASE
+    )
+
     data class WebtoonTextParts(
         val caption: String,
         val hook: String,
-        val punchline: String?
+        val punchline: String?,
+        /** 실제 본문이 왔는지. 도구 안내 한 줄("이미지가 준비되었습니다")은 본문이 아니다. */
+        val hasCaption: Boolean
     )
 
     fun parseWebtoonResponse(raw: String): WebtoonTextParts {
         val lines = raw.lines()
         var hook = ""
         var punchline: String? = null
+        var hasMarker = false
         val captionLines = mutableListOf<String>()
         for (line in lines) {
             val trimmed = line.trim()
             when {
                 trimmed.startsWith("[HOOK]", ignoreCase = true) -> {
+                    hasMarker = true
                     hook = trimmed.substringAfter("]").trim().take(24)
                 }
                 trimmed.startsWith("[PUNCHLINE]", ignoreCase = true) -> {
@@ -114,6 +125,7 @@ internal object StoryIllustration {
             }
         }
         val caption = captionLines.joinToString("\n").trim()
+        val hasCaption = caption.isNotEmpty() && (hasMarker || !imageStatus.matches(caption))
         if (hook.isBlank()) {
             hook = caption.lineSequence()
                 .map { it.trim() }
@@ -121,7 +133,7 @@ internal object StoryIllustration {
                 ?.take(16)
                 .orEmpty()
         }
-        return WebtoonTextParts(caption = caption, hook = hook, punchline = punchline)
+        return WebtoonTextParts(caption = caption, hook = hook, punchline = punchline, hasCaption = hasCaption)
     }
 
     fun overlayWebtoonText(imageBytes: ByteArray, hook: String, punchline: String?): ByteArray? {
